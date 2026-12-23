@@ -1,13 +1,11 @@
-
-
 name: nowait
 
 services:
   postgres-auth:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: nowait_user
-      POSTGRES_PASSWORD: nowait_password
+      POSTGRES_USER: ${DB_USER:-nowait_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-nowait_password}
       POSTGRES_DB: auth_db
     ports:
       - "5436:5432"
@@ -17,8 +15,8 @@ services:
   postgres-menu:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: nowait_user
-      POSTGRES_PASSWORD: nowait_password
+      POSTGRES_USER: ${DB_USER:-nowait_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-nowait_password}
       POSTGRES_DB: menu_db
     ports:
       - "5437:5432"
@@ -28,8 +26,8 @@ services:
   postgres-order:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: nowait_user
-      POSTGRES_PASSWORD: nowait_password
+      POSTGRES_USER: ${DB_USER:-nowait_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-nowait_password}
       POSTGRES_DB: order_db
     ports:
       - "5438:5432"
@@ -39,8 +37,8 @@ services:
   postgres-payment:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: nowait_user
-      POSTGRES_PASSWORD: nowait_password
+      POSTGRES_USER: ${DB_USER:-nowait_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-nowait_password}
       POSTGRES_DB: payment_db
     ports:
       - "5439:5432"
@@ -53,9 +51,14 @@ services:
       - "8081:8081"
     environment:
       - DATABASE_URL=jdbc:postgresql://postgres-auth:5432/auth_db
-      - DB_USER=nowait_user
-      - DB_PASSWORD=nowait_password
-      - menu.service.url=http://menu-service:8082
+      - DB_USER=${DB_USER:-nowait_user}
+      - DB_PASSWORD=${DB_PASSWORD:-nowait_password}
+      - JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY:?Set JWT_PRIVATE_KEY in .env}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in .env}
+      - JWT_EXPIRATION=${JWT_EXPIRATION:-86400000}
+      - JWT_PANEL_EXPIRATION=${JWT_PANEL_EXPIRATION:-1800000}
+      - MENU_SERVICE_URL=http://menu-service:8082
+      - JPA_SHOW_SQL=${JPA_SHOW_SQL:-false}
     depends_on:
       - postgres-auth
 
@@ -65,8 +68,11 @@ services:
       - "8082:8082"
     environment:
       - DATABASE_URL=jdbc:postgresql://postgres-menu:5432/menu_db
-      - DB_USER=nowait_user
-      - DB_PASSWORD=nowait_password
+      - DB_USER=${DB_USER:-nowait_user}
+      - DB_PASSWORD=${DB_PASSWORD:-nowait_password}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in .env}
+      - JWT_EXPIRATION=${JWT_EXPIRATION:-86400000}
+      - JPA_SHOW_SQL=${JPA_SHOW_SQL:-false}
     depends_on:
       - postgres-menu
 
@@ -76,9 +82,13 @@ services:
       - "8083:8083"
     environment:
       - DATABASE_URL=jdbc:postgresql://postgres-order:5432/order_db
-      - DB_USER=nowait_user
-      - DB_PASSWORD=nowait_password
-      - menu.service.url=http://menu-service:8082
+      - DB_USER=${DB_USER:-nowait_user}
+      - DB_PASSWORD=${DB_PASSWORD:-nowait_password}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in .env}
+      - JWT_EXPIRATION=${JWT_EXPIRATION:-86400000}
+      - INTERNAL_PAYMENT_SECRET=${INTERNAL_PAYMENT_SECRET:?Set INTERNAL_PAYMENT_SECRET in .env}
+      - MENU_SERVICE_URL=http://menu-service:8082
+      - JPA_SHOW_SQL=${JPA_SHOW_SQL:-false}
     depends_on:
       - postgres-order
       - menu-service
@@ -89,11 +99,19 @@ services:
       - "8084:8084"
     environment:
       - DATABASE_URL=jdbc:postgresql://postgres-payment:5432/payment_db
-      - DB_USER=nowait_user
-      - DB_PASSWORD=nowait_password
-      - order.service.url=http://order-service:8083
+      - DB_USER=${DB_USER:-nowait_user}
+      - DB_PASSWORD=${DB_PASSWORD:-nowait_password}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY:?Set JWT_PUBLIC_KEY in .env}
+      - JWT_EXPIRATION=${JWT_EXPIRATION:-86400000}
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:?Set RAZORPAY_KEY_ID in .env}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:?Set RAZORPAY_KEY_SECRET in .env}
+      - INTERNAL_PAYMENT_SECRET=${INTERNAL_PAYMENT_SECRET:?Set INTERNAL_PAYMENT_SECRET in .env}
+      - MENU_SERVICE_URL=http://menu-service:8082
+      - ORDER_SERVICE_URL=http://order-service:8083
+      - JPA_SHOW_SQL=${JPA_SHOW_SQL:-false}
     depends_on:
       - postgres-payment
+      - menu-service
       - order-service
 
   gateway-service:
@@ -105,6 +123,7 @@ services:
       - MENU_SERVICE_URL=http://menu-service:8082
       - ORDER_SERVICE_URL=http://order-service:8083
       - PAYMENT_SERVICE_URL=http://payment-service:8084
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
     depends_on:
       - auth-service
       - menu-service

@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
@@ -291,5 +292,12 @@ class PaymentControllerTest {
         assertThat(needsReconcile.getStatusCode().value()).isEqualTo(409);
         assertThat((Map<String, Object>) needsReconcile.getBody()).containsEntry("refundStatus", "REFUND_REQUIRED");
         assertThat(intents.get("order_fail").getStatus()).isEqualTo("REFUND_REQUIRED");
+    }
+
+    @Test
+    void orderServiceClientFailsFastWhenInternalPaymentSecretIsBlank() {
+        assertThatThrownBy(() -> new OrderServiceClient(new RestTemplate(), "http://order.local", "  "))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INTERNAL_PAYMENT_SECRET");
     }
 }

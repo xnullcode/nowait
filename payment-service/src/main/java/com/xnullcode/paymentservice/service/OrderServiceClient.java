@@ -24,7 +24,10 @@ public class OrderServiceClient {
     public OrderServiceClient(
             RestTemplate restTemplate,
             @Value("${order.service.url:http://localhost:8083}") String orderServiceUrl,
-            @Value("${internal.payment.secret:dev-internal-payment-secret-change-me}") String internalPaymentSecret) {
+            @Value("${internal.payment.secret}") String internalPaymentSecret) {
+        if (internalPaymentSecret == null || internalPaymentSecret.isBlank()) {
+            throw new IllegalStateException("INTERNAL_PAYMENT_SECRET environment variable (internal.payment.secret) is required");
+        }
         this.restTemplate = restTemplate;
         this.orderServiceUrl = orderServiceUrl;
         this.internalPaymentSecret = internalPaymentSecret;

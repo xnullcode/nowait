@@ -54,7 +54,10 @@ public class OrderController {
     public OrderController(OrderRepository orderRepository,
                            MenuServiceClient menuServiceClient,
                            OrderPersistenceService orderPersistenceService,
-                           @Value("${internal.payment.secret:dev-internal-payment-secret-change-me}") String internalPaymentSecret) {
+                           @Value("${internal.payment.secret}") String internalPaymentSecret) {
+        if (internalPaymentSecret == null || internalPaymentSecret.isBlank()) {
+            throw new IllegalStateException("INTERNAL_PAYMENT_SECRET environment variable (internal.payment.secret) is required");
+        }
         this.orderRepository = orderRepository;
         this.menuServiceClient = menuServiceClient;
         this.orderPersistenceService = orderPersistenceService;

@@ -19,6 +19,7 @@ class PaymentServiceApplicationTests {
         registry.add("jwt.public-key", () -> "-----BEGIN PUBLIC KEY-----" + publicKeyBase64 + "-----END PUBLIC KEY-----");
         registry.add("razorpay.key.id", () -> "unit_test_key_id");
         registry.add("razorpay.key.secret", () -> "unit_test_key_secret");
+        registry.add("internal.payment.secret", () -> "unit_test_internal_secret");
     }
 
     @Test

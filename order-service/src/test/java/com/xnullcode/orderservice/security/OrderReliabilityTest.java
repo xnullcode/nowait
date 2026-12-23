@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -516,5 +517,16 @@ class OrderReliabilityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("status", "PREPARING"))))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void orderControllerFailsFastWhenInternalPaymentSecretIsBlank() {
+        OrderRepository repo = context.getBean(OrderRepository.class);
+        MenuServiceClient client = context.getBean(MenuServiceClient.class);
+        OrderPersistenceService persistence = context.getBean(OrderPersistenceService.class);
+
+        assertThatThrownBy(() -> new OrderController(repo, client, persistence, "   "))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INTERNAL_PAYMENT_SECRET");
     }
 }
