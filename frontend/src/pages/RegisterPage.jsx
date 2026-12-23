@@ -28,11 +28,9 @@ export default function RegisterPage() {
       const response = await api.post('/api/auth/register', {
         username, password, cafeName, adminPasscode, orderPasscode
       });
-      const { token, cafeName: returnedCafeName, adminPasscode: ap, orderPasscode: op } = response.data;
+      const { token, cafeName: returnedCafeName } = response.data;
       localStorage.setItem('cafe_token', token);
       localStorage.setItem('cafe_name', returnedCafeName);
-      localStorage.setItem('cafe_admin_passcode', ap || '');
-      localStorage.setItem('cafe_order_passcode', op || '');
       navigate('/hub');
     } catch (err) {
       const errorData = err.response?.data;

@@ -41,6 +41,23 @@ public class UserController {
         return passwordEncoder.matches(rawPassword, encodedPassword);
     }
 
+    private boolean hasPasscode(String encodedPasscode) {
+        return encodedPasscode != null && !encodedPasscode.isBlank();
+    }
+
+    private String validateOptionalSecret(String value, String label) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        if (value.isBlank()) {
+            return label + " cannot be blank";
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > MAX_BCRYPT_BYTES) {
+            return label + " must not exceed 72 bytes";
+        }
+        return null;
+    }
+
     @PutMapping("/settings")
     public ResponseEntity<?> updateSettings(@RequestBody Map<String, String> request) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -49,11 +66,11 @@ public class UserController {
         }
         String currentUsername = authentication.getName();
         Optional<User> userOpt = userRepository.findByUsername(currentUsername);
-        
+
         if (userOpt.isEmpty()) {
             return ResponseEntity.badRequest().body("User not found");
         }
-        
+
         User user = userOpt.get();
         String currentPassword = request != null ? request.get("currentPassword") : null;
 
@@ -67,46 +84,54 @@ public class UserController {
         String newAdminPasscode = request.get("adminPasscode");
         String newOrderPasscode = request.get("orderPasscode");
 
-        if (newPassword != null && !newPassword.isEmpty()) {
-            if (newPassword.isBlank()) {
-                return ResponseEntity.badRequest().body("Password cannot be blank");
-            }
-            if (newPassword.getBytes(StandardCharsets.UTF_8).length > MAX_BCRYPT_BYTES) {
-                return ResponseEntity.badRequest().body("Password must not exceed 72 bytes");
-            }
+        String passwordError = validateOptionalSecret(newPassword, "Password");
+        if (passwordError != null) {
+            return ResponseEntity.badRequest().body(passwordError);
         }
 
-        boolean needsNewToken = false;
+        String adminPasscodeError = validateOptionalSecret(newAdminPasscode, "Admin passcode");
+        if (adminPasscodeError != null) {
+            return ResponseEntity.badRequest().body(adminPasscodeError);
+        }
+
+        String orderPasscodeError = validateOptionalSecret(newOrderPasscode, "Order passcode");
+        if (orderPasscodeError != null) {
+            return ResponseEntity.badRequest().body(orderPasscodeError);
+        }
 
         if (newUsername != null && !newUsername.trim().isEmpty() && !newUsername.equals(currentUsername)) {
             if (userRepository.findByUsername(newUsername).isPresent()) {
                 return ResponseEntity.badRequest().body("Username already exists");
             }
             user.setUsername(newUsername);
-            needsNewToken = true;
         }
-        
+
         if (newCafeName != null && !newCafeName.trim().isEmpty()) {
             user.setCafeName(newCafeName);
-            needsNewToken = true;
         }
 
         if (newPassword != null && !newPassword.isEmpty()) {
             user.setPassword(passwordEncoder.encode(newPassword));
         }
 
-        if (newAdminPasscode != null && !newAdminPasscode.trim().isEmpty()) {
-            user.setAdminPasscode(newAdminPasscode);
+        if (newAdminPasscode != null && !newAdminPasscode.isEmpty()) {
+            user.setAdminPasscode(passwordEncoder.encode(newAdminPasscode));
         }
 
-        if (newOrderPasscode != null && !newOrderPasscode.trim().isEmpty()) {
-            user.setOrderPasscode(newOrderPasscode);
+        if (newOrderPasscode != null && !newOrderPasscode.isEmpty()) {
+            user.setOrderPasscode(passwordEncoder.encode(newOrderPasscode));
         }
 
         userRepository.save(user);
 
-        String token = jwtUtil.generateToken(user.getId(), user.getUsername());
-        return ResponseEntity.ok(new AuthResponse(token, user.getCafeName(), user.getAdminPasscode(), user.getOrderPasscode()));
+        String token = jwtUtil.generatePanelToken(user.getId(), user.getUsername(), JwtUtil.SCOPE_ADMIN);
+        return ResponseEntity.ok(new AuthResponse(
+                token,
+                user.getCafeName(),
+                hasPasscode(user.getAdminPasscode()),
+                hasPasscode(user.getOrderPasscode()),
+                JwtUtil.SCOPE_ADMIN
+        ));
     }
 
     @PostMapping("/account/delete")
@@ -117,18 +142,18 @@ public class UserController {
         }
         String currentUsername = authentication.getName();
         Optional<User> userOpt = userRepository.findByUsername(currentUsername);
-        
+
         if (userOpt.isEmpty()) {
             return ResponseEntity.badRequest().body("User not found");
         }
-        
+
         User user = userOpt.get();
         String password = request != null ? request.get("password") : null;
-        
+
         if (!matchesPassword(password, user.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Incorrect password");
         }
-        
+
         userRepository.delete(user);
         return ResponseEntity.ok(Map.of("message", "Account deleted successfully"));
     }

@@ -20,9 +20,11 @@ public class User {
     @Column(nullable = false)
     private String cafeName;
 
+    @JsonIgnore
     @Column
     private String adminPasscode;
 
+    @JsonIgnore
     @Column
     private String orderPasscode;
 

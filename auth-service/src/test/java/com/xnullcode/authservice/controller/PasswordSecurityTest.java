@@ -5,23 +5,34 @@ import com.xnullcode.authservice.dto.LoginRequest;
 import com.xnullcode.authservice.dto.RegisterRequest;
 import com.xnullcode.authservice.entity.User;
 import com.xnullcode.authservice.repository.UserRepository;
+import com.xnullcode.authservice.security.JwtFilter;
 import com.xnullcode.authservice.security.JwtUtil;
 import com.xnullcode.authservice.security.SecurityConfig;
 import com.xnullcode.authservice.service.MenuServiceClient;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import java.lang.reflect.Proxy;
-import java.util.Collections;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -39,108 +51,171 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PasswordSecurityTest {
 
     private static final Pattern BCRYPT_PATTERN = Pattern.compile("^\\$2[aby]\\$\\d{2}\\$.{53}$");
+    private static final long BASE_TTL_MS = 86_400_000L;
+    private static final long PANEL_TTL_MS = 1_800_000L;
+
+    private static KeyPair keyPair;
+    private static JwtUtil jwtUtil;
+    private static Map<Long, User> userStore;
+    private static AtomicLong idSequence;
+    private static AtomicInteger saveCount;
+    private static AtomicInteger deleteCount;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private AnnotationConfigWebApplicationContext context;
+    private MockMvc mockMvc;
     private PasswordEncoder passwordEncoder;
     private UserRepository userRepository;
     private AuthController authController;
     private UserController userController;
-    private MockMvc mockMvc;
-    private Map<Long, User> userStore;
-    private AtomicLong idSequence;
-    private AtomicInteger saveCount;
-    private AtomicInteger deleteCount;
+
+    @Configuration
+    @EnableWebMvc
+    static class TestConfig {
+        @Bean
+        JwtUtil jwtUtil() {
+            return jwtUtil;
+        }
+
+        @Bean
+        JwtFilter jwtFilter(JwtUtil util) {
+            return new JwtFilter(util);
+        }
+
+        @Bean
+        UserRepository userRepository() {
+            return (UserRepository) Proxy.newProxyInstance(
+                    UserRepository.class.getClassLoader(),
+                    new Class<?>[]{UserRepository.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "findByUsername" -> {
+                            String username = (String) args[0];
+                            yield userStore.values().stream()
+                                    .filter(u -> username.equals(u.getUsername()))
+                                    .findFirst();
+                        }
+                        case "save" -> {
+                            User user = (User) args[0];
+                            if (user.getId() == null) {
+                                user.setId(idSequence.getAndIncrement());
+                            }
+                            userStore.put(user.getId(), user);
+                            saveCount.incrementAndGet();
+                            yield user;
+                        }
+                        case "delete" -> {
+                            User user = (User) args[0];
+                            userStore.remove(user.getId());
+                            deleteCount.incrementAndGet();
+                            yield null;
+                        }
+                        case "toString" -> "InMemoryUserRepository";
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
+                        default -> throw new UnsupportedOperationException("Unexpected call: " + method.getName());
+                    }
+            );
+        }
+
+        @Bean
+        MenuServiceClient menuServiceClient() {
+            return new MenuServiceClient(null, "http://localhost:0") {
+                @Override
+                public void seedDefaultMenu(String token) {
+                    // No-op in tests
+                }
+            };
+        }
+
+        @Bean
+        AuthController authController(JwtUtil util,
+                                      UserRepository repo,
+                                      MenuServiceClient client,
+                                      PasswordEncoder encoder) {
+            return new AuthController(util, repo, client, encoder);
+        }
+
+        @Bean
+        UserController userController(UserRepository repo,
+                                      JwtUtil util,
+                                      PasswordEncoder encoder) {
+            return new UserController(repo, util, encoder);
+        }
+    }
+
+    @BeforeAll
+    static void initKeys() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        keyPair = generator.generateKeyPair();
+        jwtUtil = new JwtUtil(keyPair.getPrivate(), keyPair.getPublic(), BASE_TTL_MS, PANEL_TTL_MS);
+    }
 
     @BeforeEach
     void setUp() {
-        passwordEncoder = new SecurityConfig().passwordEncoder();
         userStore = new HashMap<>();
         idSequence = new AtomicLong(1);
         saveCount = new AtomicInteger();
         deleteCount = new AtomicInteger();
 
-        userRepository = (UserRepository) Proxy.newProxyInstance(
-                UserRepository.class.getClassLoader(),
-                new Class<?>[]{UserRepository.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "findByUsername" -> {
-                        String username = (String) args[0];
-                        yield userStore.values().stream()
-                                .filter(u -> username.equals(u.getUsername()))
-                                .findFirst();
-                    }
-                    case "save" -> {
-                        User user = (User) args[0];
-                        if (user.getId() == null) {
-                            user.setId(idSequence.getAndIncrement());
-                        }
-                        userStore.put(user.getId(), user);
-                        saveCount.incrementAndGet();
-                        yield user;
-                    }
-                    case "delete" -> {
-                        User user = (User) args[0];
-                        userStore.remove(user.getId());
-                        deleteCount.incrementAndGet();
-                        yield null;
-                    }
-                    case "toString" -> "InMemoryUserRepository";
-                    case "hashCode" -> System.identityHashCode(proxy);
-                    case "equals" -> proxy == args[0];
-                    default -> throw new UnsupportedOperationException("Unexpected call: " + method.getName());
-                }
-        );
+        context = new AnnotationConfigWebApplicationContext();
+        context.setServletContext(new MockServletContext());
+        context.register(SecurityConfig.class, TestConfig.class);
+        context.refresh();
 
-        JwtUtil jwtUtil = new JwtUtil() {
-            @Override
-            public String generateToken(Long userId, String username) {
-                return "test-jwt-token";
-            }
-        };
-
-        MenuServiceClient menuServiceClient = new MenuServiceClient(null, "http://localhost:0") {
-            @Override
-            public void seedDefaultMenu(String token) {
-                // No-op in tests
-            }
-        };
-
-        authController = new AuthController(jwtUtil, userRepository, menuServiceClient, passwordEncoder);
-        userController = new UserController(userRepository, jwtUtil, passwordEncoder);
-        mockMvc = MockMvcBuilders.standaloneSetup(authController, userController).build();
+        passwordEncoder = context.getBean(PasswordEncoder.class);
+        userRepository = context.getBean(UserRepository.class);
+        authController = context.getBean(AuthController.class);
+        userController = context.getBean(UserController.class);
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(springSecurity())
+                .build();
     }
 
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        if (context != null) {
+            context.close();
+        }
     }
 
-    private void authenticateAs(String username) {
-        UsernamePasswordAuthenticationToken auth =
-                new UsernamePasswordAuthenticationToken(username, null, Collections.emptyList());
-        SecurityContextHolder.getContext().setAuthentication(auth);
+    private String bearer(String token) {
+        return "Bearer " + token;
     }
 
-    private User registerViaMvc(String username, String password, String cafeName) throws Exception {
-        Map<String, String> payload = Map.of(
-                "username", username,
-                "password", password,
-                "cafeName", cafeName,
-                "adminPasscode", "1234",
-                "orderPasscode", "5678"
-        );
-        mockMvc.perform(post("/api/auth/register")
+    private MvcResult registerViaMvc(String username, String password, String cafeName, String adminPin, String orderPin)
+            throws Exception {
+        Map<String, String> payload = new HashMap<>();
+        payload.put("username", username);
+        payload.put("password", password);
+        payload.put("cafeName", cafeName);
+        if (adminPin != null) payload.put("adminPasscode", adminPin);
+        if (orderPin != null) payload.put("orderPasscode", orderPin);
+
+        return mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(payload)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").value("test-jwt-token"))
-                .andExpect(jsonPath("$.cafeName").value(cafeName))
-                .andExpect(jsonPath("$.adminPasscode").value("1234"))
-                .andExpect(jsonPath("$.orderPasscode").value("5678"));
+                .andExpect(jsonPath("$.scope").value("KIOSK"))
+                .andExpect(jsonPath("$.adminPasscode").doesNotExist())
+                .andExpect(jsonPath("$.orderPasscode").doesNotExist())
+                .andReturn();
+    }
 
-        Optional<User> saved = userRepository.findByUsername(username);
-        assertThat(saved).isPresent();
-        return saved.get();
+    private String extractToken(MvcResult result) throws Exception {
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("token").asText();
+    }
+
+    private String createUnscopedToken(Long userId, String username) {
+        long now = System.currentTimeMillis();
+        return Jwts.builder()
+                .subject(username)
+                .claim("userId", userId)
+                .issuedAt(new Date(now))
+                .expiration(new Date(now + 60_000L))
+                .signWith(keyPair.getPrivate(), Jwts.SIG.RS256)
+                .compact();
     }
 
     @Test
@@ -149,25 +224,42 @@ class PasswordSecurityTest {
     }
 
     @Test
-    void registerStoresBCryptHashNotRawPassword() throws Exception {
+    void registerStoresBCryptHashesAndNeverReturnsRawPasscodes() throws Exception {
         String rawPassword = "correct-horse-battery-staple";
-        User saved = registerViaMvc("cafe_owner", rawPassword, "Bean There");
+        MvcResult result = registerViaMvc("cafe_owner", rawPassword, "Bean There", "admin-9876", "orders-4321");
 
-        assertThat(saved.getPassword()).isNotEqualTo(rawPassword);
-        assertThat(saved.getPassword()).matches(BCRYPT_PATTERN);
+        String responseBody = result.getResponse().getContentAsString();
+        assertThat(responseBody).doesNotContain("admin-9876").doesNotContain("orders-4321");
+        assertThat(responseBody).contains("\"hasAdminPasscode\":true");
+        assertThat(responseBody).contains("\"hasOrderPasscode\":true");
+        assertThat(responseBody).contains("\"scope\":\"KIOSK\"");
+
+        Optional<User> savedOpt = userRepository.findByUsername("cafe_owner");
+        assertThat(savedOpt).isPresent();
+        User saved = savedOpt.get();
+        assertThat(saved.getPassword()).isNotEqualTo(rawPassword).matches(BCRYPT_PATTERN);
+        assertThat(saved.getAdminPasscode()).isNotEqualTo("admin-9876").matches(BCRYPT_PATTERN);
+        assertThat(saved.getOrderPasscode()).isNotEqualTo("orders-4321").matches(BCRYPT_PATTERN);
         assertThat(passwordEncoder.matches(rawPassword, saved.getPassword())).isTrue();
+        assertThat(passwordEncoder.matches("admin-9876", saved.getAdminPasscode())).isTrue();
+        assertThat(passwordEncoder.matches("orders-4321", saved.getOrderPasscode())).isTrue();
+
+        String token = extractToken(result);
+        Claims claims = jwtUtil.extractAllClaims(token);
+        assertThat(claims.getSubject()).isEqualTo("cafe_owner");
+        assertThat(claims.get("userId", Long.class)).isEqualTo(saved.getId());
+        assertThat(claims.get("scope", String.class)).isEqualTo("KIOSK");
     }
 
     @Test
-    void registerRejectsBlankNullAndOverlongPasswords() throws Exception {
-        Map<String, String> blankPayload = Map.of(
-                "username", "blank_user",
-                "password", "   ",
-                "cafeName", "Test Cafe"
-        );
+    void registerRejectsBlankNullAndOverlongPasswordsAndPasscodes() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(blankPayload)))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "blank_user",
+                                "password", "   ",
+                                "cafeName", "Test Cafe"
+                        ))))
                 .andExpect(status().isBadRequest());
 
         RegisterRequest nullPasswordRequest = new RegisterRequest();
@@ -176,48 +268,71 @@ class PasswordSecurityTest {
         nullPasswordRequest.setCafeName("Test Cafe");
         ResponseEntity<?> nullPasswordResponse = authController.register(nullPasswordRequest);
         assertThat(nullPasswordResponse.getStatusCode().value()).isEqualTo(400);
+        assertThat(authController.register(null).getStatusCode().value()).isEqualTo(400);
 
-        ResponseEntity<?> nullRequestResponse = authController.register(null);
-        assertThat(nullRequestResponse.getStatusCode().value()).isEqualTo(400);
-
-        Map<String, String> overlongAsciiPayload = Map.of(
-                "username", "long_user",
-                "password", "a".repeat(73),
-                "cafeName", "Test Cafe"
-        );
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(overlongAsciiPayload)))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "long_user",
+                                "password", "a".repeat(73),
+                                "cafeName", "Test Cafe"
+                        ))))
                 .andExpect(status().isBadRequest());
 
-        // 25 3-byte UTF-8 chars = 75 bytes (> 72 byte BCrypt limit) despite length() == 25
-        Map<String, String> overlongUtf8Payload = Map.of(
-                "username", "utf8_user",
-                "password", "€".repeat(25),
-                "cafeName", "Test Cafe"
-        );
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(overlongUtf8Payload)))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "utf8_user",
+                                "password", "€".repeat(25),
+                                "cafeName", "Test Cafe"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "long_admin_pin",
+                                "password", "validpass",
+                                "cafeName", "Test Cafe",
+                                "adminPasscode", "p".repeat(73)
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "long_order_pin",
+                                "password", "validpass",
+                                "cafeName", "Test Cafe",
+                                "orderPasscode", "q".repeat(73)
+                        ))))
                 .andExpect(status().isBadRequest());
 
         assertThat(saveCount.get()).isZero();
     }
 
     @Test
-    void loginSucceedsWithCorrectPasswordAndReturns401ForInvalidCredentials() throws Exception {
-        registerViaMvc("alice", "s3cr3t!", "Alice Cafe");
+    void loginIssuesKioskTokenAndRejectsInvalidOrPlaintextCredentials() throws Exception {
+        registerViaMvc("alice", "s3cr3t!", "Alice Cafe", "1111", "2222");
 
-        mockMvc.perform(post("/api/auth/login")
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "username", "alice",
                                 "password", "s3cr3t!"
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").value("test-jwt-token"))
-                .andExpect(jsonPath("$.adminPasscode").value("1234"))
-                .andExpect(jsonPath("$.orderPasscode").value("5678"));
+                .andExpect(jsonPath("$.scope").value("KIOSK"))
+                .andExpect(jsonPath("$.hasAdminPasscode").value(true))
+                .andExpect(jsonPath("$.hasOrderPasscode").value(true))
+                .andExpect(jsonPath("$.adminPasscode").doesNotExist())
+                .andExpect(jsonPath("$.orderPasscode").doesNotExist())
+                .andReturn();
+
+        assertThat(loginResult.getResponse().getContentAsString())
+                .doesNotContain("1111")
+                .doesNotContain("2222");
+        assertThat(jwtUtil.extractScope(extractToken(loginResult))).isEqualTo("KIOSK");
 
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -237,7 +352,6 @@ class PasswordSecurityTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().string("Invalid credentials"));
 
-        // Plaintext legacy rows must be rejected (no plaintext fallback)
         User legacyUser = new User("legacy", "plaintext-pass", "Legacy Cafe");
         userRepository.save(legacyUser);
         mockMvc.perform(post("/api/auth/login")
@@ -249,14 +363,10 @@ class PasswordSecurityTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().string("Invalid credentials"));
 
-        // Direct null / blank / overlong calls must return 401 safely
         assertThat(authController.login(null).getStatusCode().value()).isEqualTo(401);
-
         LoginRequest nullPasswordLogin = new LoginRequest();
         nullPasswordLogin.setUsername("alice");
-        nullPasswordLogin.setPassword(null);
         assertThat(authController.login(nullPasswordLogin).getStatusCode().value()).isEqualTo(401);
-
         LoginRequest overlongLogin = new LoginRequest();
         overlongLogin.setUsername("alice");
         overlongLogin.setPassword("a".repeat(73));
@@ -264,77 +374,209 @@ class PasswordSecurityTest {
     }
 
     @Test
-    void updateSettingsRejectsWrongCurrentPasswordHashesNewPasswordAndUpdatesLogin() throws Exception {
-        User user = registerViaMvc("bob", "old-password", "Bob Cafe");
-        String originalHash = user.getPassword();
-        authenticateAs("bob");
+    void unlockVerifiesPasscodesAndIssuesShortLivedScopedJwt() throws Exception {
+        MvcResult reg = registerViaMvc("charlie", "owner-pass", "Charlie Cafe", "adm-5555", "ord-6666");
+        String kioskToken = extractToken(reg);
 
-        // Wrong current password
+        mockMvc.perform(post("/api/auth/unlock")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "adm-5555"
+                        ))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "SUPERADMIN",
+                                "passcode", "adm-5555"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "wrong-pin"
+                        ))))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().string("Invalid passcode"));
+
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ORDERS",
+                                "passcode", "adm-5555"
+                        ))))
+                .andExpect(status().isUnauthorized());
+
+        MvcResult ordersUnlock = mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ORDERS",
+                                "passcode", "ord-6666"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("ORDERS"))
+                .andExpect(jsonPath("$.adminPasscode").doesNotExist())
+                .andExpect(jsonPath("$.orderPasscode").doesNotExist())
+                .andReturn();
+
+        String ordersToken = extractToken(ordersUnlock);
+        Claims ordersClaims = jwtUtil.extractAllClaims(ordersToken);
+        assertThat(ordersClaims.get("scope", String.class)).isEqualTo("ORDERS");
+        long ordersTtl = ordersClaims.getExpiration().getTime() - ordersClaims.getIssuedAt().getTime();
+        assertThat(ordersTtl).isEqualTo(PANEL_TTL_MS);
+
+        MvcResult adminUnlock = mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "adm-5555"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("ADMIN"))
+                .andExpect(jsonPath("$.adminPasscode").doesNotExist())
+                .andExpect(jsonPath("$.orderPasscode").doesNotExist())
+                .andReturn();
+
+        String adminToken = extractToken(adminUnlock);
+        Claims adminClaims = jwtUtil.extractAllClaims(adminToken);
+        assertThat(adminClaims.get("scope", String.class)).isEqualTo("ADMIN");
+        long adminTtl = adminClaims.getExpiration().getTime() - adminClaims.getIssuedAt().getTime();
+        assertThat(adminTtl).isEqualTo(PANEL_TTL_MS);
+    }
+
+    @Test
+    void unlockHandlesUnsetPasscodesExplicitly() throws Exception {
+        MvcResult reg = registerViaMvc("nopins", "owner-pw-123", "NoPin Cafe", "   ", "");
+        String kioskToken = extractToken(reg);
+
+        String regBody = reg.getResponse().getContentAsString();
+        assertThat(regBody).contains("\"hasAdminPasscode\":false");
+        assertThat(regBody).contains("\"hasOrderPasscode\":false");
+
+        User saved = userRepository.findByUsername("nopins").orElseThrow();
+        assertThat(saved.getAdminPasscode()).isNull();
+        assertThat(saved.getOrderPasscode()).isNull();
+
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ORDERS",
+                                "passcode", "anything"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "wrong-owner-pw"
+                        ))))
+                .andExpect(status().isUnauthorized());
+
+        MvcResult adminUnlock = mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "owner-pw-123"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("ADMIN"))
+                .andReturn();
+
+        assertThat(jwtUtil.extractScope(extractToken(adminUnlock))).isEqualTo("ADMIN");
+    }
+
+    @Test
+    void userEndpointsRequireAdminScopeAndHashUpdatedSecrets() throws Exception {
+        MvcResult reg = registerViaMvc("bob", "old-password", "Bob Cafe", "old-admin", "old-order");
+        String kioskToken = extractToken(reg);
+        User user = userRepository.findByUsername("bob").orElseThrow();
+
+        String ordersToken = jwtUtil.generatePanelToken(user.getId(), "bob", JwtUtil.SCOPE_ORDERS);
+        String adminToken = jwtUtil.generatePanelToken(user.getId(), "bob", JwtUtil.SCOPE_ADMIN);
+        String unscopedToken = createUnscopedToken(user.getId(), "bob");
+
+        // KIOSK, ORDERS, and unscoped tokens must get 403 on settings and delete
+        for (String forbiddenToken : new String[]{kioskToken, ordersToken, unscopedToken}) {
+            mockMvc.perform(put("/api/user/settings")
+                            .header("Authorization", bearer(forbiddenToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "currentPassword", "old-password",
+                                    "cafeName", "Hacked"
+                            ))))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(post("/api/user/account/delete")
+                            .header("Authorization", bearer(forbiddenToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "password", "old-password"
+                            ))))
+                    .andExpect(status().isForbidden());
+        }
+
+        // Wrong currentPassword rejected
+        String originalHash = user.getPassword();
         mockMvc.perform(put("/api/user/settings")
+                        .header("Authorization", bearer(adminToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "currentPassword", "wrong-current",
                                 "password", "new-password"
                         ))))
-                .andExpect(status().isUnauthorized())
-                .andExpect(content().string("Incorrect current password"));
-        assertThat(user.getPassword()).isEqualTo(originalHash);
-
-        // Missing/null current password
-        mockMvc.perform(put("/api/user/settings")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("password", "new-password"))))
                 .andExpect(status().isUnauthorized());
-        assertThat(userController.updateSettings(null).getStatusCode().value()).isEqualTo(401);
         assertThat(user.getPassword()).isEqualTo(originalHash);
 
-        // Blank whitespace new password rejected without modifying user
+        // Blank whitespace new secret rejected before mutating user
         mockMvc.perform(put("/api/user/settings")
+                        .header("Authorization", bearer(adminToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "currentPassword", "old-password",
-                                "password", "   ",
+                                "adminPasscode", "   ",
                                 "cafeName", "Should Not Change"
                         ))))
                 .andExpect(status().isBadRequest());
-        assertThat(user.getPassword()).isEqualTo(originalHash);
         assertThat(user.getCafeName()).isEqualTo("Bob Cafe");
 
-        // Overlong new password rejected without modifying user
-        mockMvc.perform(put("/api/user/settings")
+        // Update password and both passcodes
+        MvcResult updateResult = mockMvc.perform(put("/api/user/settings")
+                        .header("Authorization", bearer(adminToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "currentPassword", "old-password",
-                                "password", "x".repeat(73)
-                        ))))
-                .andExpect(status().isBadRequest());
-        assertThat(user.getPassword()).isEqualTo(originalHash);
-
-        // Empty string password keeps existing password hash (matches frontend behavior)
-        mockMvc.perform(put("/api/user/settings")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "currentPassword", "old-password",
-                                "password", "",
-                                "cafeName", "Bob Espresso"
+                                "password", "new-password-456",
+                                "adminPasscode", "new-admin-789",
+                                "orderPasscode", "new-order-101"
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.cafeName").value("Bob Espresso"));
-        assertThat(user.getPassword()).isEqualTo(originalHash);
-        assertThat(user.getCafeName()).isEqualTo("Bob Espresso");
+                .andExpect(jsonPath("$.scope").value("ADMIN"))
+                .andExpect(jsonPath("$.hasAdminPasscode").value(true))
+                .andExpect(jsonPath("$.hasOrderPasscode").value(true))
+                .andExpect(jsonPath("$.adminPasscode").doesNotExist())
+                .andExpect(jsonPath("$.orderPasscode").doesNotExist())
+                .andReturn();
 
-        // Valid password change hashes new password
-        mockMvc.perform(put("/api/user/settings")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "currentPassword", "old-password",
-                                "password", "new-password-456"
-                        ))))
-                .andExpect(status().isOk());
+        assertThat(updateResult.getResponse().getContentAsString())
+                .doesNotContain("new-admin-789")
+                .doesNotContain("new-order-101");
 
-        assertThat(user.getPassword()).isNotEqualTo("new-password-456");
-        assertThat(user.getPassword()).isNotEqualTo(originalHash);
-        assertThat(user.getPassword()).matches(BCRYPT_PATTERN);
+        assertThat(user.getPassword()).isNotEqualTo("new-password-456").matches(BCRYPT_PATTERN);
+        assertThat(user.getAdminPasscode()).isNotEqualTo("new-admin-789").matches(BCRYPT_PATTERN);
+        assertThat(user.getOrderPasscode()).isNotEqualTo("new-order-101").matches(BCRYPT_PATTERN);
 
         // Old password fails; new password succeeds
         mockMvc.perform(post("/api/auth/login")
@@ -344,7 +586,6 @@ class PasswordSecurityTest {
                                 "password", "old-password"
                         ))))
                 .andExpect(status().isUnauthorized());
-
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
@@ -352,57 +593,63 @@ class PasswordSecurityTest {
                                 "password", "new-password-456"
                         ))))
                 .andExpect(status().isOk());
-    }
 
-    @Test
-    void deleteAccountRejectsWrongPasswordAndDeletesOnMatchingPassword() throws Exception {
-        registerViaMvc("charlie", "delete-me-pass", "Charlie Cafe");
-        authenticateAs("charlie");
-
-        mockMvc.perform(post("/api/user/account/delete")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("password", "wrong-pass"))))
-                .andExpect(status().isUnauthorized())
-                .andExpect(content().string("Incorrect password"));
-
-        mockMvc.perform(post("/api/user/account/delete")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().isUnauthorized());
-
-        assertThat(userController.deleteAccount(null).getStatusCode().value()).isEqualTo(401);
-        assertThat(deleteCount.get()).isZero();
-        assertThat(userRepository.findByUsername("charlie")).isPresent();
-
-        mockMvc.perform(post("/api/user/account/delete")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("password", "delete-me-pass"))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.message").value("Account deleted successfully"));
-
-        assertThat(userRepository.findByUsername("charlie")).isEmpty();
-
-        mockMvc.perform(post("/api/auth/login")
+        // Old adminPasscode fails unlock; new adminPasscode succeeds
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "username", "charlie",
-                                "password", "delete-me-pass"
+                                "panel", "ADMIN",
+                                "passcode", "old-admin"
                         ))))
                 .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/auth/unlock")
+                        .header("Authorization", bearer(kioskToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "panel", "ADMIN",
+                                "passcode", "new-admin-789"
+                        ))))
+                .andExpect(status().isOk());
+
+        // Delete rejects wrong password, deletes on matching password
+        mockMvc.perform(post("/api/user/account/delete")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("password", "wrong-pass"))))
+                .andExpect(status().isUnauthorized());
+        assertThat(deleteCount.get()).isZero();
+
+        mockMvc.perform(post("/api/user/account/delete")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("password", "new-password-456"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Account deleted successfully"));
+        assertThat(userRepository.findByUsername("bob")).isEmpty();
     }
 
     @Test
-    void userPasswordIsExcludedFromJsonSerialization() throws Exception {
-        String hash = passwordEncoder.encode("hidden-secret");
-        User user = new User("diana", hash, "Diana Cafe");
+    void userSensitiveFieldsAreExcludedFromJsonSerialization() throws Exception {
+        String pwHash = passwordEncoder.encode("hidden-secret");
+        String adminHash = passwordEncoder.encode("hidden-admin");
+        String orderHash = passwordEncoder.encode("hidden-order");
+        User user = new User("diana", pwHash, "Diana Cafe");
         user.setId(42L);
+        user.setAdminPasscode(adminHash);
+        user.setOrderPasscode(orderHash);
 
         String json = objectMapper.writeValueAsString(user);
 
-        assertThat(json).doesNotContain("password");
-        assertThat(json).doesNotContain(hash);
-        assertThat(json).contains("\"username\":\"diana\"");
-        assertThat(json).contains("\"cafeName\":\"Diana Cafe\"");
+        assertThat(json)
+                .doesNotContain("password")
+                .doesNotContain("adminPasscode")
+                .doesNotContain("orderPasscode")
+                .doesNotContain(pwHash)
+                .doesNotContain(adminHash)
+                .doesNotContain(orderHash)
+                .contains("\"username\":\"diana\"")
+                .contains("\"cafeName\":\"Diana Cafe\"");
     }
 
     @Test

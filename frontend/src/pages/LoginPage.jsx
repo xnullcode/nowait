@@ -23,11 +23,9 @@ export default function LoginPage() {
 
     try {
       const response = await api.post('/api/auth/login', { username, password });
-      const { token, cafeName, adminPasscode, orderPasscode } = response.data;
+      const { token, cafeName } = response.data;
       localStorage.setItem('cafe_token', token);
       localStorage.setItem('cafe_name', cafeName);
-      localStorage.setItem('cafe_admin_passcode', adminPasscode || '');
-      localStorage.setItem('cafe_order_passcode', orderPasscode || '');
       navigate('/hub');
     } catch (err) {
       setError('Invalid credentials');

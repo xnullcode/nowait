@@ -9,9 +9,15 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('cafe_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+  const hasAuthHeader = config.headers?.has
+    ? config.headers.has('Authorization')
+    : Boolean(config.headers?.Authorization || config.headers?.authorization);
+
+  if (!hasAuthHeader) {
+    const token = localStorage.getItem('cafe_token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
   }
   return config;
 });

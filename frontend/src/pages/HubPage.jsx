@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import api from '../api/axiosConfig';
 import { Monitor, Users, Settings, LogOut, X, Eye, EyeOff } from 'lucide-react';
 
 export default function HubPage() {
@@ -11,6 +12,7 @@ export default function HubPage() {
   const [passcodeInput, setPasscodeInput] = useState('');
   const [passcodeError, setPasscodeError] = useState('');
   const [showPasscode, setShowPasscode] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
 
   useEffect(() => {
     if (!token) navigate('/login');
@@ -19,7 +21,6 @@ export default function HubPage() {
   const handleLogout = () => {
     localStorage.removeItem('cafe_token');
     localStorage.removeItem('cafe_name');
-    localStorage.removeItem('cafe_order_passcode');
     navigate('/login');
   };
 
@@ -30,19 +31,36 @@ export default function HubPage() {
     setShowPasscode(false);
   };
 
-  const handlePasscodeSubmit = (e) => {
+  const handlePasscodeSubmit = async (e) => {
     e.preventDefault();
-    const stored =
-      modal === 'admin'
-        ? localStorage.getItem('cafe_admin_passcode')
-        : localStorage.getItem('cafe_order_passcode');
+    const panel = modal === 'admin' ? 'ADMIN' : 'ORDERS';
+    setUnlocking(true);
+    setPasscodeError('');
 
-    if (passcodeInput === stored) {
+    try {
+      const response = await api.post('/api/auth/unlock', {
+        panel,
+        passcode: passcodeInput,
+      });
+      const { token: panelToken, scope } = response.data;
       setModal(null);
-      navigate(modal === 'admin' ? '/admin' : '/staff', { state: { authorized: true } });
-    } else {
-      setPasscodeError('Incorrect passcode. Try again.');
       setPasscodeInput('');
+      navigate(modal === 'admin' ? '/admin' : '/staff', {
+        state: { authorized: true, panelToken, scope: scope || panel },
+      });
+    } catch (err) {
+      if (err.response?.status === 401) {
+        setPasscodeError('Incorrect passcode. Try again.');
+      } else {
+        setPasscodeError(
+          typeof err.response?.data === 'string'
+            ? err.response.data
+            : 'Failed to unlock panel. Try again.'
+        );
+      }
+      setPasscodeInput('');
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -178,9 +196,10 @@ export default function HubPage() {
 
               <button
                 type="submit"
-                className="w-full bg-gray-900 hover:bg-[#0f7986] text-white font-bold py-3 transition-colors font-mono uppercase tracking-wider text-sm"
+                disabled={unlocking}
+                className="w-full bg-gray-900 hover:bg-[#0f7986] disabled:opacity-60 text-white font-bold py-3 transition-colors font-mono uppercase tracking-wider text-sm"
               >
-                Unlock →
+                {unlocking ? 'Unlocking...' : 'Unlock →'}
               </button>
             </form>
           </div>

@@ -19,16 +19,23 @@ const PREDEFINED_CATEGORIES = ['Bowls & salads', 'Wraps & sandwiches', 'Baked go
 export default function AdminPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [panelToken, setPanelToken] = useState(() => location.state?.panelToken || null);
   const [activeTab, setActiveTab] = useState('products');
 
+  const authConfig = { headers: { Authorization: `Bearer ${panelToken}` } };
+
   useEffect(() => {
-    if (!location.state?.authorized) {
-      navigate('/hub', { replace: true });
-    } else {
-      // Clear the state so a page refresh requires passcode again
-      window.history.replaceState({}, document.title);
+    if (!localStorage.getItem('cafe_token')) {
+      navigate('/login', { replace: true });
+      return;
     }
-  }, [location, navigate]);
+    if (!panelToken) {
+      navigate('/hub', { replace: true });
+      return;
+    }
+    // Clear route state so a page refresh drops the in-memory panel token and re-locks the panel
+    window.history.replaceState({}, document.title);
+  }, [panelToken, navigate]);
 
   // Products State
   const [products, setProducts] = useState([]);
@@ -63,32 +70,43 @@ export default function AdminPage() {
   const [deletingAccount, setDeletingAccount] = useState(false);
 
   const fetchProducts = async () => {
+    if (!panelToken) return;
     try {
-      const res = await api.get('/api/menu');
+      const res = await api.get('/api/menu', authConfig);
       setProducts(res.data);
     } catch (err) {
-      console.error(err);
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        console.error(err);
+      }
     } finally {
       setLoadingProducts(false);
     }
   };
 
   const fetchHistory = async () => {
+    if (!panelToken) return;
     setLoadingHistory(true);
     try {
-      const res = await api.get('/api/orders');
+      const res = await api.get('/api/orders', authConfig);
       setHistoryOrders(res.data);
     } catch (err) {
-      console.error(err);
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        console.error(err);
+      }
     } finally {
       setLoadingHistory(false);
     }
   };
 
   useEffect(() => {
+    if (!panelToken) return;
     if (activeTab === 'products') fetchProducts();
     if (activeTab === 'history') fetchHistory();
-  }, [activeTab]);
+  }, [activeTab, panelToken]);
 
   // Product Methods
   const openModal = (product = null) => {
@@ -123,15 +141,25 @@ export default function AdminPage() {
     if (imageFile) data.append('image', imageFile);
 
     try {
+      const multipartConfig = {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+          Authorization: `Bearer ${panelToken}`,
+        },
+      };
       if (editingId) {
-        await api.put(`/api/products/${editingId}`, data, { headers: { 'Content-Type': 'multipart/form-data' } });
+        await api.put(`/api/products/${editingId}`, data, multipartConfig);
       } else {
-        await api.post('/api/products', data, { headers: { 'Content-Type': 'multipart/form-data' } });
+        await api.post('/api/products', data, multipartConfig);
       }
       setIsModalOpen(false);
       fetchProducts();
     } catch (err) {
-      alert('Error saving product');
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        alert('Error saving product');
+      }
     } finally {
       setSavingProduct(false);
     }
@@ -140,10 +168,14 @@ export default function AdminPage() {
   const handleDeleteProduct = async (id) => {
     if (!window.confirm('Delete this product?')) return;
     try {
-      await api.delete(`/api/products/${id}`);
+      await api.delete(`/api/products/${id}`, authConfig);
       fetchProducts();
     } catch (err) {
-      alert('Error deleting product');
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        alert('Error deleting product');
+      }
     }
   };
 
@@ -152,11 +184,15 @@ export default function AdminPage() {
     if (!window.confirm("This will add the default menu items to your catalog. Continue?")) return;
     try {
       setSeeding(true);
-      await api.post('/api/menu/seed');
+      await api.post('/api/menu/seed', null, authConfig);
       setSettingsMessage({ text: 'Default menu items restored successfully!', type: 'success' });
       fetchProducts(); // Refresh catalog in background
     } catch (err) {
-      setSettingsMessage({ text: 'Failed to restore default menu.', type: 'error' });
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        setSettingsMessage({ text: 'Failed to restore default menu.', type: 'error' });
+      }
     } finally {
       setSeeding(false);
     }
@@ -171,22 +207,41 @@ export default function AdminPage() {
     setSavingSettings(true);
     setSettingsMessage({ type: '', text: '' });
 
-    try {
-      const res = await api.put('/api/user/settings', settingsData);
-      const { token, cafeName, adminPasscode, orderPasscode } = res.data;
+    const payload = { currentPassword: settingsData.currentPassword };
+    if (settingsData.cafeName) payload.cafeName = settingsData.cafeName;
+    if (settingsData.username) payload.username = settingsData.username;
+    if (settingsData.password) payload.password = settingsData.password;
+    if (settingsData.adminPasscode) payload.adminPasscode = settingsData.adminPasscode;
+    if (settingsData.orderPasscode) payload.orderPasscode = settingsData.orderPasscode;
 
-      if (token) {
-        localStorage.setItem('cafe_token', token);
+    try {
+      const res = await api.put('/api/user/settings', payload, authConfig);
+      const { token, cafeName } = res.data;
+
+      if (cafeName) {
         localStorage.setItem('cafe_name', cafeName);
       }
-      if (adminPasscode !== undefined) localStorage.setItem('cafe_admin_passcode', adminPasscode);
-      if (orderPasscode !== undefined) localStorage.setItem('cafe_order_passcode', orderPasscode);
+
+      if (payload.username) {
+        // Username changed; force fresh login so kiosk gets a KIOSK-scoped token with the new subject
+        localStorage.removeItem('cafe_token');
+        navigate('/login', { replace: true });
+        return;
+      }
+
+      if (token) {
+        setPanelToken(token);
+      }
 
       setSettingsData(prev => ({ ...prev, currentPassword: '', password: '', username: '', adminPasscode: '', orderPasscode: '' }));
       setSettingsMessage({ type: 'success', text: 'Settings updated successfully!' });
       setShowSaveModal(false);
     } catch (err) {
-      setSettingsMessage({ type: 'error', text: err.response?.data || 'Failed to update settings' });
+      if (err.response?.status === 403) {
+        navigate('/hub', { replace: true });
+      } else {
+        setSettingsMessage({ type: 'error', text: err.response?.data || 'Failed to update settings' });
+      }
     } finally {
       setSavingSettings(false);
     }
@@ -199,11 +254,15 @@ export default function AdminPage() {
     }
     setDeletingAccount(true);
     try {
-      await api.post('/api/user/account/delete', { password: deletePassword });
+      await api.post('/api/user/account/delete', { password: deletePassword }, authConfig);
       localStorage.clear();
       window.location.href = '/login';
     } catch (err) {
-      alert(err.response?.data || 'Failed to delete account. Check your password.');
+      if (err.response?.status === 403) {
+        navigate('/hub', { replace: true });
+      } else {
+        alert(err.response?.data || 'Failed to delete account. Check your password.');
+      }
       setDeletingAccount(false);
     }
   };

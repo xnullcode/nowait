@@ -1,8 +1,8 @@
 package com.xnullcode.orderservice.security;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -14,8 +14,11 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 @EnableWebSecurity
 public class SecurityConfig {
 
-    @Autowired
-    private JwtFilter jwtFilter;
+    private final JwtFilter jwtFilter;
+
+    public SecurityConfig(JwtFilter jwtFilter) {
+        this.jwtFilter = jwtFilter;
+    }
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
@@ -23,7 +26,11 @@ public class SecurityConfig {
             .csrf(AbstractHttpConfigurer::disable)
             .cors(AbstractHttpConfigurer::disable)
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/auth/login", "/auth/register", "/uploads/**", "/error").permitAll()
+                .requestMatchers("/uploads/**", "/error").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/orders").hasAnyRole("ORDERS", "ADMIN")
+                .requestMatchers(HttpMethod.PATCH, "/api/orders/*/status").hasAnyRole("ORDERS", "ADMIN")
+                .requestMatchers(HttpMethod.PATCH, "/api/orders/*/verify-payment").hasAnyRole("ORDERS", "ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/orders", "/api/checkout").hasAnyRole("KIOSK", "ORDERS", "ADMIN")
                 .anyRequest().authenticated()
             )
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));

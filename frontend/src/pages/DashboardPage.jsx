@@ -8,15 +8,18 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
   const location = useLocation();
+  const [panelToken] = useState(() => location.state?.panelToken || null);
+
+  const authConfig = { headers: { Authorization: `Bearer ${panelToken}` } };
 
   const fetchOrders = async () => {
+    if (!panelToken) return;
     try {
-      const response = await api.get('/api/orders');
+      const response = await api.get('/api/orders', authConfig);
       setOrders(response.data.filter(o => o.status !== 'COMPLETED').slice(0, 50));
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('cafe_token');
-        navigate('/login');
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
       }
     } finally {
       setLoading(false);
@@ -24,20 +27,30 @@ export default function DashboardPage() {
   };
 
   const updateOrderStatus = async (id, status) => {
+    if (!panelToken) return;
     try {
-      await api.patch(`/api/orders/${id}/status`, { status });
+      await api.patch(`/api/orders/${id}/status`, { status }, authConfig);
       fetchOrders();
     } catch (err) {
-      console.error(err);
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        console.error(err);
+      }
     }
   };
 
   const verifyPayment = async (id) => {
+    if (!panelToken) return;
     try {
-      await api.patch(`/api/orders/${id}/verify-payment`);
+      await api.patch(`/api/orders/${id}/verify-payment`, null, authConfig);
       fetchOrders();
     } catch (err) {
-      console.error(err);
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        navigate('/hub', { replace: true });
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -46,19 +59,18 @@ export default function DashboardPage() {
       navigate('/login', { replace: true });
       return;
     }
-    if (!location.state?.authorized) {
+    if (!panelToken) {
       navigate('/hub', { replace: true });
       return;
-    } else {
-      // Clear the state so a page refresh requires passcode again
-      window.history.replaceState({}, document.title);
     }
+    // Clear route state so a page refresh drops the in-memory panel token and re-locks the panel
+    window.history.replaceState({}, document.title);
 
     fetchOrders();
     const interval = setInterval(fetchOrders, 5000); // Poll every 5s
 
     return () => clearInterval(interval);
-  }, [navigate]);
+  }, [panelToken, navigate]);
 
   if (loading) {
     return (
