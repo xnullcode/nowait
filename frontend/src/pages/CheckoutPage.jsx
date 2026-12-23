@@ -26,6 +26,17 @@ export default function CheckoutPage() {
   const [successOrder, setSuccessOrder] = useState(null);
   const [paymentId, setPaymentId] = useState(null);
   const navigate = useNavigate();
+  const idempotencyKeyRef = useRef(null);
+
+  const getIdempotencyKey = () => {
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `chk-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    return idempotencyKeyRef.current;
+  };
 
   const handleExit = () => {
     clearCart();
@@ -40,11 +51,18 @@ export default function CheckoutPage() {
     }
     setIsProcessing(true);
     try {
-      const response = await api.post('/api/checkout', {
-        customerName: customerName.trim(),
-        paymentMode: 'CASH',
-        items: cart.map(item => ({ menuItemId: item.id, quantity: item.quantity })),
-      });
+      const response = await api.post(
+        '/api/checkout',
+        {
+          customerName: customerName.trim(),
+          paymentMode: 'CASH',
+          items: cart.map(item => ({ menuItemId: item.id, quantity: item.quantity })),
+        },
+        {
+          headers: { 'Idempotency-Key': getIdempotencyKey() },
+        }
+      );
+      idempotencyKeyRef.current = null;
       setSuccessOrder(response.data.orderNumber || response.data.orderId);
       clearCart();
     } catch (error) {
@@ -83,9 +101,12 @@ export default function CheckoutPage() {
         return;
       }
 
-      // 2. Create Razorpay order on backend
+      // 2. Create Razorpay order on backend (server recomputes amount from menu-service items)
       const orderRes = await api.post('/api/payment/create-order', {
-        amount: subtotal,
+        items: cart.map((item) => ({
+          menuItemId: item.id,
+          quantity: item.quantity,
+        })),
       });
       const { razorpayOrderId, amount, currency, keyId } = orderRes.data;
 

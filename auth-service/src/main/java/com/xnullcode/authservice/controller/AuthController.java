@@ -106,8 +106,8 @@ public class AuthController {
         // Base session is always least-privilege KIOSK scope
         String token = jwtUtil.generateToken(user.getId(), user.getUsername(), JwtUtil.SCOPE_KIOSK);
 
-        // Asynchronously seed the default menu by calling menu-service
-        new Thread(() -> menuServiceClient.seedDefaultMenu(token)).start();
+        // Asynchronously seed the default menu via bounded Spring @Async executor
+        menuServiceClient.seedDefaultMenu(token);
 
         return ResponseEntity.ok(buildAuthResponse(user, token, JwtUtil.SCOPE_KIOSK));
     }

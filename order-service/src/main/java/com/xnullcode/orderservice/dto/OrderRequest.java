@@ -13,13 +13,18 @@ public class OrderRequest {
     @Valid
     private List<OrderItemRequest> items;
 
+    private String paymentMode; // CASH or ONLINE
+
+    private String razorpayPaymentId;
+
     public String getCustomerName() { return customerName; }
     public void setCustomerName(String customerName) { this.customerName = customerName; }
 
-    private String paymentMode; // CASH or ONLINE
-
     public String getPaymentMode() { return paymentMode; }
     public void setPaymentMode(String paymentMode) { this.paymentMode = paymentMode; }
+
+    public String getRazorpayPaymentId() { return razorpayPaymentId; }
+    public void setRazorpayPaymentId(String razorpayPaymentId) { this.razorpayPaymentId = razorpayPaymentId; }
 
     public List<OrderItemRequest> getItems() { return items; }
     public void setItems(List<OrderItemRequest> items) { this.items = items; }

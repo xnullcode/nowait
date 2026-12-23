@@ -5,7 +5,10 @@ import java.math.BigDecimal;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
 @Entity
-@Table(name = "menu_items")
+@Table(
+    name = "menu_items",
+    uniqueConstraints = @UniqueConstraint(name = "uk_menu_items_owner_name", columnNames = {"owner_id", "name"})
+)
 public class MenuItem {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -26,7 +29,7 @@ public class MenuItem {
     @Column(length = 1000)
     private String description;
 
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "integer not null check (stock >= 0)")
     private Integer stock = 0;
 
     @Column

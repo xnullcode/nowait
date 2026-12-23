@@ -34,7 +34,6 @@ public class MenuServiceClient {
         headers.set("Authorization", token);
         HttpEntity<Void> entity = new HttpEntity<>(headers);
 
-        // We assume menu-service has an endpoint: POST /api/products/{id}/deduct-stock?quantity=X
         ResponseEntity<MenuItemInfo> response = restTemplate.exchange(
                 menuServiceUrl + "/api/products/" + menuItemId + "/deduct-stock?quantity=" + quantityToDeduct,
                 HttpMethod.POST,
@@ -43,5 +42,18 @@ public class MenuServiceClient {
         );
 
         return response.getBody();
+    }
+
+    public void restoreStock(Long menuItemId, Integer quantityToRestore, String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("Authorization", token);
+        HttpEntity<Void> entity = new HttpEntity<>(headers);
+
+        restTemplate.exchange(
+                menuServiceUrl + "/api/products/" + menuItemId + "/restore-stock?quantity=" + quantityToRestore,
+                HttpMethod.POST,
+                entity,
+                Void.class
+        );
     }
 }

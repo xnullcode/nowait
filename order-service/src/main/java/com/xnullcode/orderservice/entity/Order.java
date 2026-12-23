@@ -8,7 +8,14 @@ import java.util.List;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
 @Entity
-@Table(name = "orders")
+@Table(
+    name = "orders",
+    uniqueConstraints = {
+        @UniqueConstraint(name = "uk_orders_owner_order_number", columnNames = {"owner_id", "order_number"}),
+        @UniqueConstraint(name = "uk_orders_idempotency_key", columnNames = {"idempotency_key"}),
+        @UniqueConstraint(name = "uk_orders_razorpay_payment_id", columnNames = {"razorpay_payment_id"})
+    }
+)
 public class Order {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -35,8 +42,14 @@ public class Order {
     @Column
     private Boolean paymentVerified = false;
 
-    @Column(name = "order_number")
+    @Column(name = "order_number", nullable = false)
     private Long orderNumber;
+
+    @Column(name = "idempotency_key", unique = true)
+    private String idempotencyKey;
+
+    @Column(name = "razorpay_payment_id", unique = true)
+    private String razorpayPaymentId;
 
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<OrderItem> items = new ArrayList<>();
@@ -84,6 +97,12 @@ public class Order {
 
     public Long getOrderNumber() { return orderNumber; }
     public void setOrderNumber(Long orderNumber) { this.orderNumber = orderNumber; }
+
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
+
+    public String getRazorpayPaymentId() { return razorpayPaymentId; }
+    public void setRazorpayPaymentId(String razorpayPaymentId) { this.razorpayPaymentId = razorpayPaymentId; }
 
     public List<OrderItem> getItems() { return items; }
     public void setItems(List<OrderItem> items) { this.items = items; }

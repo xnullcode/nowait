@@ -29,9 +29,10 @@ public class SecurityConfig {
                 .requestMatchers("/uploads/**", "/error").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/menu").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/menu/seed").hasAnyRole("KIOSK", "ADMIN")
-                // NOTE: deduct-stock currently accepts the forwarded caller JWT from order-service
-                // during kiosk checkout; dedicated service-to-service auth is a future improvement.
+                // NOTE: deduct-stock and restore-stock currently accept the forwarded caller JWT
+                // from order-service during kiosk checkout; dedicated service-to-service auth is a future improvement.
                 .requestMatchers(HttpMethod.POST, "/api/products/*/deduct-stock").hasAnyRole("KIOSK", "ORDERS", "ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/products/*/restore-stock").hasAnyRole("KIOSK", "ORDERS", "ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/products/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/api/products/**").hasRole("ADMIN")

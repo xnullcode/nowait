@@ -76,7 +76,33 @@ class MenuSecurityTest {
                                     .toList();
                         }
                         case "findById" -> Optional.ofNullable(itemStore.get((Long) args[0]));
-                        case "save" -> {
+                        case "deductStockIfAvailable" -> {
+                            Long id = (Long) args[0];
+                            Long ownerId = (Long) args[1];
+                            Integer qty = (Integer) args[2];
+                            synchronized (itemStore) {
+                                MenuItem item = itemStore.get(id);
+                                if (item == null || !ownerId.equals(item.getOwnerId()) || item.getStock() < qty) {
+                                    yield 0;
+                                }
+                                item.setStock(item.getStock() - qty);
+                                yield 1;
+                            }
+                        }
+                        case "restoreStock" -> {
+                            Long id = (Long) args[0];
+                            Long ownerId = (Long) args[1];
+                            Integer qty = (Integer) args[2];
+                            synchronized (itemStore) {
+                                MenuItem item = itemStore.get(id);
+                                if (item == null || !ownerId.equals(item.getOwnerId())) {
+                                    yield 0;
+                                }
+                                item.setStock(item.getStock() + qty);
+                                yield 1;
+                            }
+                        }
+                        case "save", "saveAndFlush" -> {
                             MenuItem item = (MenuItem) args[0];
                             if (item.getId() == null) {
                                 item.setId(idSequence.getAndIncrement());

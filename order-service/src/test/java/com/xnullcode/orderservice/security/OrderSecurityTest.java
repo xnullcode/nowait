@@ -5,6 +5,7 @@ import com.xnullcode.orderservice.controller.OrderController;
 import com.xnullcode.orderservice.entity.Order;
 import com.xnullcode.orderservice.repository.OrderRepository;
 import com.xnullcode.orderservice.service.MenuServiceClient;
+import com.xnullcode.orderservice.service.OrderPersistenceService;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -14,7 +15,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockServletContext;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
@@ -44,6 +44,7 @@ class OrderSecurityTest {
     private static JwtUtil jwtUtil;
     private static Map<Long, Order> orderStore;
     private static AtomicLong idSequence;
+    private static Map<Long, AtomicLong> ownerCounters;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private AnnotationConfigWebApplicationContext context;
@@ -69,22 +70,29 @@ class OrderSecurityTest {
                     new Class<?>[]{OrderRepository.class},
                     (proxy, method, args) -> switch (method.getName()) {
                         case "findById" -> Optional.ofNullable(orderStore.get((Long) args[0]));
+                        case "findByIdempotencyKey" -> {
+                            String key = (String) args[0];
+                            yield orderStore.values().stream()
+                                    .filter(o -> key.equals(o.getIdempotencyKey()))
+                                    .findFirst();
+                        }
+                        case "findByRazorpayPaymentId" -> {
+                            String payId = (String) args[0];
+                            yield orderStore.values().stream()
+                                    .filter(o -> payId.equals(o.getRazorpayPaymentId()))
+                                    .findFirst();
+                        }
                         case "findAllByOwnerIdOrderByTimestampDesc" -> {
                             Long ownerId = (Long) args[0];
                             yield orderStore.values().stream()
                                     .filter(order -> ownerId.equals(order.getOwnerId()))
                                     .toList();
                         }
-                        case "findMaxOrderNumberByOwnerId" -> {
+                        case "nextOrderNumber" -> {
                             Long ownerId = (Long) args[0];
-                            yield orderStore.values().stream()
-                                    .filter(order -> ownerId.equals(order.getOwnerId()))
-                                    .map(Order::getOrderNumber)
-                                    .filter(n -> n != null)
-                                    .max(Long::compareTo)
-                                    .orElse(0L);
+                            yield ownerCounters.computeIfAbsent(ownerId, k -> new AtomicLong(1)).incrementAndGet();
                         }
-                        case "save" -> {
+                        case "save", "saveAndFlush" -> {
                             Order order = (Order) args[0];
                             if (order.getId() == null) {
                                 order.setId(idSequence.getAndIncrement());
@@ -113,15 +121,20 @@ class OrderSecurityTest {
                     info.ownerId = 10L;
                     return info;
                 }
+
+                @Override
+                public void restoreStock(Long menuItemId, Integer quantityToRestore, String token) {}
             };
         }
 
         @Bean
-        OrderController orderController(OrderRepository repo, MenuServiceClient client) {
-            OrderController controller = new OrderController();
-            ReflectionTestUtils.setField(controller, "orderRepository", repo);
-            ReflectionTestUtils.setField(controller, "menuServiceClient", client);
-            return controller;
+        OrderPersistenceService orderPersistenceService(OrderRepository repo) {
+            return new OrderPersistenceService(repo);
+        }
+
+        @Bean
+        OrderController orderController(OrderRepository repo, MenuServiceClient client, OrderPersistenceService persistence) {
+            return new OrderController(repo, client, persistence, "test-internal-secret");
         }
     }
 
@@ -137,6 +150,7 @@ class OrderSecurityTest {
     void setUp() {
         orderStore = new HashMap<>();
         idSequence = new AtomicLong(1);
+        ownerCounters = new HashMap<>();
 
         Order existing = new Order();
         existing.setId(1L);
@@ -201,6 +215,7 @@ class OrderSecurityTest {
 
         mockMvc.perform(post("/api/checkout")
                         .header("Authorization", kioskToken)
+                        .header("Idempotency-Key", "chk-key-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(orderPayload()))
                 .andExpect(status().isOk())
