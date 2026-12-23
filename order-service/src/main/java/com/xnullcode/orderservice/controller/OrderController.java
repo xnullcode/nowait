@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 @RestController
@@ -38,6 +39,12 @@ public class OrderController {
     public static final String INTERNAL_PAYMENT_SECRET_HEADER = "X-Internal-Payment-Secret";
 
     private static final Logger log = LoggerFactory.getLogger(OrderController.class);
+    private static final Map<String, Set<String>> ALLOWED_STATUS_TRANSITIONS = Map.of(
+            "PENDING", Set.of("PREPARING"),
+            "PREPARING", Set.of("FINISHED"),
+            "FINISHED", Set.of("COMPLETED"),
+            "COMPLETED", Set.of()
+    );
 
     private final OrderRepository orderRepository;
     private final MenuServiceClient menuServiceClient;
@@ -249,13 +256,25 @@ public class OrderController {
             return ResponseEntity.status(403).body("Unauthorized or not found");
         }
 
-        String newStatus = statusUpdate.get("status");
-        if (newStatus == null) {
+        String rawStatus = statusUpdate != null ? statusUpdate.get("status") : null;
+        if (rawStatus == null || rawStatus.isBlank()) {
             return ResponseEntity.badRequest().body("Status is required");
         }
 
+        String newStatus = rawStatus.trim().toUpperCase();
+        if (!ALLOWED_STATUS_TRANSITIONS.containsKey(newStatus)) {
+            return ResponseEntity.badRequest().body("Invalid order status: " + newStatus);
+        }
+
         Order order = orderOpt.get();
-        order.setStatus(newStatus.toUpperCase());
+        String currentStatus = order.getStatus() != null ? order.getStatus().trim().toUpperCase() : "PENDING";
+        Set<String> allowedNext = ALLOWED_STATUS_TRANSITIONS.getOrDefault(currentStatus, Set.of());
+        if (!allowedNext.contains(newStatus)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body("Invalid status transition from " + currentStatus + " to " + newStatus);
+        }
+
+        order.setStatus(newStatus);
         orderRepository.save(order);
 
         return ResponseEntity.ok(order);

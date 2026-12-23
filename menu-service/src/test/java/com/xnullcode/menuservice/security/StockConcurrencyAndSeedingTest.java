@@ -290,6 +290,14 @@ class StockConcurrencyAndSeedingTest {
                         .param("stock", "-1"))
                 .andExpect(status().isBadRequest());
 
+        mockMvc.perform(multipart("/api/products")
+                        .header("Authorization", adminToken)
+                        .param("name", "Negative Price")
+                        .param("price", "-5.00")
+                        .param("category", "Beverages")
+                        .param("stock", "10"))
+                .andExpect(status().isBadRequest());
+
         assertThat(itemStore.get(1L).getStock()).isEqualTo(5);
     }
 

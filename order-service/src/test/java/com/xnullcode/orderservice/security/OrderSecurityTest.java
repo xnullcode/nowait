@@ -237,8 +237,12 @@ class OrderSecurityTest {
 
     @Test
     void ordersAndAdminTokensCanManageOrders() throws Exception {
-        for (String scope : new String[]{"ORDERS", "ADMIN"}) {
-            String token = issueToken(10L, "owner", scope, 60_000L);
+        String[][] cases = {
+                {"ORDERS", "PREPARING"},
+                {"ADMIN", "FINISHED"}
+        };
+        for (String[] pair : cases) {
+            String token = issueToken(10L, "owner", pair[0], 60_000L);
 
             mockMvc.perform(get("/api/orders").header("Authorization", token))
                     .andExpect(status().isOk())
@@ -251,9 +255,9 @@ class OrderSecurityTest {
             mockMvc.perform(patch("/api/orders/1/status")
                             .header("Authorization", token)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content(objectMapper.writeValueAsString(Map.of("status", "PREPARING"))))
+                            .content(objectMapper.writeValueAsString(Map.of("status", pair[1]))))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.status").value("PREPARING"));
+                    .andExpect(jsonPath("$.status").value(pair[1]));
         }
     }
 

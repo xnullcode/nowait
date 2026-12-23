@@ -4,18 +4,25 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api/axiosConfig';
 import { CheckCircle2, Loader2, ArrowLeft, CreditCard, Banknote } from 'lucide-react';
 
-// Load Razorpay script dynamically
+// Load Razorpay script dynamically; clean up failed script elements so retries work.
 const loadRazorpayScript = () =>
   new Promise((resolve) => {
-    if (document.getElementById('razorpay-script')) {
+    if (typeof window !== 'undefined' && window.Razorpay) {
       resolve(true);
       return;
+    }
+    const existing = document.getElementById('razorpay-script');
+    if (existing) {
+      existing.remove();
     }
     const script = document.createElement('script');
     script.id = 'razorpay-script';
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    script.onload = () => resolve(Boolean(window.Razorpay));
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.body.appendChild(script);
   });
 
@@ -78,9 +85,20 @@ export default function CheckoutPage() {
       navigate('/cart');
     }
   }, [cart.length, successOrder, navigate]);
-  
+
+  useEffect(() => {
+    let timeoutId;
+    if (successOrder) {
+      timeoutId = setTimeout(() => {
+        navigate('/welcome');
+      }, 5000);
+    }
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [successOrder, navigate]);
+
   if (cart.length === 0 && !successOrder) {
-    navigate('/cart');
     return null;
   }
 
@@ -167,18 +185,6 @@ export default function CheckoutPage() {
       setIsProcessing(false);
     }
   };
-
-  useEffect(() => {
-    let timeoutId;
-    if (successOrder) {
-      timeoutId = setTimeout(() => {
-        navigate('/welcome');
-      }, 5000);
-    }
-    return () => {
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [successOrder, navigate]);
 
   if (successOrder) {
     return (

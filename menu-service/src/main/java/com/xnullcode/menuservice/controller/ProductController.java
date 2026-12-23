@@ -36,6 +36,9 @@ public class ProductController {
             @RequestParam("stock") Integer stock,
             @RequestParam(value = "image", required = false) MultipartFile image) {
 
+        if (price == null || price.signum() < 0) {
+            return ResponseEntity.badRequest().body("Price must be 0 or greater");
+        }
         if (stock == null || stock < 0) {
             return ResponseEntity.badRequest().body("Stock must be 0 or greater");
         }
@@ -71,6 +74,9 @@ public class ProductController {
             @RequestParam("stock") Integer stock,
             @RequestParam(value = "image", required = false) MultipartFile image) {
 
+        if (price == null || price.signum() < 0) {
+            return ResponseEntity.badRequest().body("Price must be 0 or greater");
+        }
         if (stock == null || stock < 0) {
             return ResponseEntity.badRequest().body("Stock must be 0 or greater");
         }

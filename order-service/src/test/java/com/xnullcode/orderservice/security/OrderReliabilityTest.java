@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -471,5 +472,49 @@ class OrderReliabilityTest {
         assertThat(menuEvents).containsExactly("deduct:1:2", "restore:1:2");
         assertThat(stockByItem.get(1L).get()).isEqualTo(5);
         assertThat(orderStore).hasSize(1);
+    }
+
+    @Test
+    void enforcesStatusAllowlistAndValidForwardTransitions() throws Exception {
+        String ordersToken = issueToken(10L, "ORDERS");
+        Order order = new Order();
+        order.setId(55L);
+        order.setOwnerId(10L);
+        order.setOrderNumber(1L);
+        order.setCustomerName("Taylor");
+        order.setStatus("PENDING");
+        order.setTotalPrice(BigDecimal.valueOf(100));
+        orderStore.put(55L, order);
+
+        // Unknown status -> 400
+        mockMvc.perform(patch("/api/orders/55/status")
+                        .header("Authorization", ordersToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("status", "BOGUS"))))
+                .andExpect(status().isBadRequest());
+
+        // Skipping PENDING -> COMPLETED -> 409
+        mockMvc.perform(patch("/api/orders/55/status")
+                        .header("Authorization", ordersToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("status", "COMPLETED"))))
+                .andExpect(status().isConflict());
+
+        // Valid forward transitions
+        for (String next : new String[]{"PREPARING", "FINISHED", "COMPLETED"}) {
+            mockMvc.perform(patch("/api/orders/55/status")
+                            .header("Authorization", ordersToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("status", next))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value(next));
+        }
+
+        // Backward/leaving terminal COMPLETED -> 409
+        mockMvc.perform(patch("/api/orders/55/status")
+                        .header("Authorization", ordersToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("status", "PREPARING"))))
+                .andExpect(status().isConflict());
     }
 }

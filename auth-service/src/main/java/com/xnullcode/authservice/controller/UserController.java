@@ -155,6 +155,11 @@ public class UserController {
         }
 
         userRepository.delete(user);
+        // NOTE: Downstream menu_items (menu-service) and orders (order-service) keyed by owner_id
+        // should be cleaned up/tombstoned asynchronously (e.g., via an outbox event or internal
+        // cascade delete endpoint) as a follow-up. Because auth uses stateless RS256 JWTs,
+        // already-issued KIOSK tokens (24h TTL) and panel tokens (30m TTL) remain valid against
+        // downstream services until expiration unless a revocation/token-version check is added.
         return ResponseEntity.ok(Map.of("message", "Account deleted successfully"));
     }
 }

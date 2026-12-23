@@ -53,6 +53,12 @@ public class JwtUtil {
         if (this.privateKey != null && this.publicKey != null) {
             return;
         }
+        if (privateKeyStr == null || privateKeyStr.isBlank()) {
+            throw new IllegalStateException("JWT_PRIVATE_KEY environment variable (jwt.private-key) is required");
+        }
+        if (publicKeyStr == null || publicKeyStr.isBlank()) {
+            throw new IllegalStateException("JWT_PUBLIC_KEY environment variable (jwt.public-key) is required");
+        }
         String privKeyPEM = privateKeyStr
                 .replace("-----BEGIN PRIVATE KEY-----", "")
                 .replace("-----END PRIVATE KEY-----", "")

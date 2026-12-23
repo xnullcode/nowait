@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -660,5 +661,13 @@ class PasswordSecurityTest {
                 .isEqualTo(401);
         assertThat(userController.deleteAccount(Map.of("password", "pw")).getStatusCode().value())
                 .isEqualTo(401);
+    }
+
+    @Test
+    void jwtUtilFailsFastWhenKeysAreMissing() {
+        JwtUtil missingKeys = new JwtUtil();
+        assertThatThrownBy(missingKeys::init)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("JWT_PRIVATE_KEY");
     }
 }

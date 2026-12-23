@@ -1,12 +1,18 @@
 package com.xnullcode.paymentservice.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.razorpay.RazorpayClient;
 import com.razorpay.RazorpayException;
+import com.xnullcode.paymentservice.entity.PaymentIntent;
+import com.xnullcode.paymentservice.repository.PaymentIntentRepository;
 import com.xnullcode.paymentservice.security.CafeUserDetails;
 import com.xnullcode.paymentservice.service.MenuServiceClient;
 import com.xnullcode.paymentservice.service.OrderServiceClient;
 import jakarta.annotation.PostConstruct;
 import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -21,20 +27,26 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 @RestController
 @RequestMapping("/api/payment")
 public class PaymentController {
 
+    private static final Logger log = LoggerFactory.getLogger(PaymentController.class);
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     private final String keyId;
     private final String keySecret;
     private final OrderServiceClient orderServiceClient;
     private final MenuServiceClient menuServiceClient;
+    private final PaymentIntentRepository paymentIntentRepository;
 
     private RazorpayClient razorpayClient;
 
@@ -43,15 +55,20 @@ public class PaymentController {
             @Value("${razorpay.key.id}") String keyId,
             @Value("${razorpay.key.secret}") String keySecret,
             OrderServiceClient orderServiceClient,
-            MenuServiceClient menuServiceClient) {
+            MenuServiceClient menuServiceClient,
+            PaymentIntentRepository paymentIntentRepository) {
         this.keyId = keyId;
         this.keySecret = keySecret;
         this.orderServiceClient = orderServiceClient;
         this.menuServiceClient = menuServiceClient;
+        this.paymentIntentRepository = paymentIntentRepository;
     }
 
     @PostConstruct
     public void init() throws RazorpayException {
+        if (keyId == null || keyId.isBlank() || keySecret == null || keySecret.isBlank()) {
+            throw new IllegalStateException("RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured");
+        }
         if (this.razorpayClient == null) {
             this.razorpayClient = new RazorpayClient(keyId, keySecret);
         }
@@ -67,7 +84,28 @@ public class PaymentController {
         return rzpOrder.get("id").toString();
     }
 
-    private BigDecimal computeServerTotal(List<?> rawItems, List<MenuServiceClient.MenuItemInfo> menu, Long ownerId) {
+    protected boolean refundExternalPayment(String razorpayPaymentId, int amountInPaise) {
+        try {
+            JSONObject refundRequest = new JSONObject();
+            refundRequest.put("amount", amountInPaise);
+            razorpayClient.payments.refund(razorpayPaymentId, refundRequest);
+            return true;
+        } catch (Exception e) {
+            log.error("Automatic refund failed for paymentId={} amountInPaise={}: {}",
+                    razorpayPaymentId, amountInPaise, e.getMessage(), e);
+            return false;
+        }
+    }
+
+    private record ValidatedOrder(Map<Long, Integer> mergedItems, BigDecimal totalInRupees) {}
+
+    private static class InsufficientStockException extends RuntimeException {
+        InsufficientStockException(String message) {
+            super(message);
+        }
+    }
+
+    private ValidatedOrder validateAndPriceItems(List<?> rawItems, List<MenuServiceClient.MenuItemInfo> menu, Long ownerId) {
         Map<Long, MenuServiceClient.MenuItemInfo> menuById = new HashMap<>();
         for (MenuServiceClient.MenuItemInfo info : menu) {
             if (info != null && info.id != null && ownerId.equals(info.ownerId)) {
@@ -99,9 +137,24 @@ public class PaymentController {
             if (info == null || info.price == null || info.price.signum() < 0) {
                 throw new IllegalArgumentException("Invalid menu item ID: " + entry.getKey());
             }
+            if (info.stock != null && info.stock < entry.getValue()) {
+                throw new InsufficientStockException("Insufficient stock for menu item ID: " + entry.getKey());
+            }
             total = total.add(info.price.multiply(BigDecimal.valueOf(entry.getValue())));
         }
-        return total;
+        return new ValidatedOrder(mergedItems, total);
+    }
+
+    private String serializeCanonicalItems(Map<Long, Integer> mergedItems) throws Exception {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Map.Entry<Long, Integer> entry : mergedItems.entrySet()) {
+            list.add(Map.of("menuItemId", entry.getKey(), "quantity", entry.getValue()));
+        }
+        return OBJECT_MAPPER.writeValueAsString(list);
+    }
+
+    private List<Map<String, Object>> deserializeCanonicalItems(String itemsJson) throws Exception {
+        return OBJECT_MAPPER.readValue(itemsJson, new TypeReference<>() {});
     }
 
     @PostMapping("/create-order")
@@ -110,15 +163,18 @@ public class PaymentController {
             @RequestHeader("Authorization") String token,
             @RequestBody Map<String, Object> body) {
 
+        if (userDetails == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Unauthorized"));
+        }
         if (body == null || !(body.get("items") instanceof List<?> rawItems) || rawItems.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Order items are required"));
         }
 
         try {
-            // Always recompute amount server-side from authoritative menu-service prices.
+            // Recompute total server-side and check stock availability before charging the customer.
             List<MenuServiceClient.MenuItemInfo> menu = menuServiceClient.getMenu(token);
-            BigDecimal totalInRupees = computeServerTotal(rawItems, menu, userDetails.getId());
-            int amountInPaise = totalInRupees
+            ValidatedOrder validated = validateAndPriceItems(rawItems, menu, userDetails.getId());
+            int amountInPaise = validated.totalInRupees()
                     .multiply(BigDecimal.valueOf(100))
                     .setScale(0, RoundingMode.HALF_UP)
                     .intValueExact();
@@ -127,12 +183,29 @@ public class PaymentController {
             }
 
             String razorpayOrderId = createExternalRazorpayOrder(amountInPaise);
+
+            // Bind the razorpayOrderId to the canonical items & server-computed total.
+            PaymentIntent intent = new PaymentIntent();
+            intent.setRazorpayOrderId(razorpayOrderId);
+            intent.setOwnerId(userDetails.getId());
+            if (body.get("customerName") instanceof String name && !name.isBlank()) {
+                intent.setCustomerName(name.trim());
+            }
+            intent.setItemsJson(serializeCanonicalItems(validated.mergedItems()));
+            intent.setTotalAmount(validated.totalInRupees().setScale(2, RoundingMode.HALF_UP));
+            intent.setAmountInPaise(amountInPaise);
+            intent.setCurrency("INR");
+            intent.setStatus("CREATED");
+            paymentIntentRepository.save(intent);
+
             return ResponseEntity.ok(Map.of(
                 "razorpayOrderId", razorpayOrderId,
                 "amount", amountInPaise,
                 "currency", "INR",
                 "keyId", keyId
             ));
+        } catch (InsufficientStockException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         } catch (ArithmeticException e) {
@@ -142,7 +215,7 @@ public class PaymentController {
                     .body(Map.of("error", "Failed to create payment order: " + e.getMessage()));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .body(Map.of("error", "Failed to fetch menu prices: " + e.getMessage()));
+                    .body(Map.of("error", "Failed to prepare payment order: " + e.getMessage()));
         }
     }
 
@@ -151,6 +224,10 @@ public class PaymentController {
             @AuthenticationPrincipal CafeUserDetails userDetails,
             @RequestHeader("Authorization") String token,
             @RequestBody Map<String, Object> body) {
+
+        if (userDetails == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Unauthorized"));
+        }
 
         String razorpayOrderId = body != null && body.get("razorpayOrderId") instanceof String s ? s.trim() : null;
         String razorpayPaymentId = body != null && body.get("razorpayPaymentId") instanceof String s ? s.trim() : null;
@@ -163,8 +240,20 @@ public class PaymentController {
                     .body(Map.of("error", "razorpayOrderId, razorpayPaymentId, and razorpaySignature are required"));
         }
 
+        Optional<PaymentIntent> intentOpt = paymentIntentRepository.findByRazorpayOrderId(razorpayOrderId);
+        if (intentOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Unknown payment order"));
+        }
+
+        PaymentIntent intent = intentOpt.get();
+        if (!userDetails.getId().equals(intent.getOwnerId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", "Unauthorized payment order"));
+        }
+
         try {
-            String payload = razorpayOrderId + "|" + razorpayPaymentId;
+            String payload = intent.getRazorpayOrderId() + "|" + razorpayPaymentId;
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(keySecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             byte[] hash = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
@@ -181,9 +270,30 @@ public class PaymentController {
                     .body(Map.of("error", "Signature verification error: " + e.getMessage()));
         }
 
-        // Signature valid — forward with deterministic Idempotency-Key derived from razorpayPaymentId
+        if ("COMPLETED".equals(intent.getStatus()) && razorpayPaymentId.equals(intent.getRazorpayPaymentId())) {
+            Map<String, Object> existing = new HashMap<>();
+            existing.put("orderId", intent.getOrderId());
+            existing.put("orderNumber", intent.getOrderNumber());
+            existing.put("razorpayPaymentId", razorpayPaymentId);
+            existing.put("duplicate", true);
+            return ResponseEntity.ok(existing);
+        }
+
+        if (intent.getRazorpayPaymentId() != null && !razorpayPaymentId.equals(intent.getRazorpayPaymentId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "Payment order is already bound to a different payment ID"));
+        }
+
+        // Always place the order using the stored items bound to this razorpayOrderId (prevents item swapping).
         try {
-            Map<String, Object> forwardPayload = new HashMap<>(body);
+            List<Map<String, Object>> storedItems = deserializeCanonicalItems(intent.getItemsJson());
+            String customerName = body.get("customerName") instanceof String s && !s.isBlank()
+                    ? s.trim()
+                    : (intent.getCustomerName() != null ? intent.getCustomerName() : "Customer");
+
+            Map<String, Object> forwardPayload = new HashMap<>();
+            forwardPayload.put("customerName", customerName);
+            forwardPayload.put("items", storedItems);
             forwardPayload.put("paymentMode", "ONLINE");
             forwardPayload.put("razorpayPaymentId", razorpayPaymentId);
 
@@ -192,16 +302,47 @@ public class PaymentController {
             if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
                 Map<String, Object> responseBody = new HashMap<>(response.getBody());
                 responseBody.put("razorpayPaymentId", razorpayPaymentId);
+
+                intent.setRazorpayPaymentId(razorpayPaymentId);
+                if (responseBody.get("orderId") instanceof Number n) {
+                    intent.setOrderId(n.longValue());
+                }
+                if (responseBody.get("orderNumber") instanceof Number n) {
+                    intent.setOrderNumber(n.longValue());
+                }
+                intent.setStatus("COMPLETED");
+                paymentIntentRepository.save(intent);
+
                 return ResponseEntity.ok(responseBody);
             }
-            return ResponseEntity.status(response.getStatusCode())
-                    .body(Map.of("error", "Failed to place order via order-service"));
+
+            return handlePostCaptureFailure(intent, razorpayPaymentId, response.getStatusCode().value(),
+                    "Failed to place order via order-service");
         } catch (HttpStatusCodeException e) {
-            return ResponseEntity.status(e.getStatusCode())
-                    .body(Map.of("error", "Order placement failed: " + e.getResponseBodyAsString()));
+            return handlePostCaptureFailure(intent, razorpayPaymentId, e.getStatusCode().value(),
+                    "Order placement failed: " + e.getResponseBodyAsString());
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "Order placement failed: " + e.getMessage()));
+            return handlePostCaptureFailure(intent, razorpayPaymentId, HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                    "Order placement failed: " + e.getMessage());
         }
+    }
+
+    private ResponseEntity<?> handlePostCaptureFailure(
+            PaymentIntent intent, String razorpayPaymentId, int statusCode, String message) {
+        intent.setRazorpayPaymentId(razorpayPaymentId);
+        boolean refunded = refundExternalPayment(razorpayPaymentId, intent.getAmountInPaise());
+        intent.setStatus(refunded ? "REFUNDED" : "REFUND_REQUIRED");
+        paymentIntentRepository.save(intent);
+
+        if (!refunded) {
+            log.error("RECONCILIATION REQUIRED: razorpayOrderId={} razorpayPaymentId={} ownerId={} amountInPaise={}",
+                    intent.getRazorpayOrderId(), razorpayPaymentId, intent.getOwnerId(), intent.getAmountInPaise());
+        }
+
+        return ResponseEntity.status(statusCode).body(Map.of(
+                "error", message,
+                "refundStatus", intent.getStatus(),
+                "razorpayPaymentId", razorpayPaymentId
+        ));
     }
 }
